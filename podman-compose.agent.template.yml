@@ -3,6 +3,8 @@ services:
     image: ghcr.io/vishal929/pi-sandbox:latest
     container_name: pi-agent-${INSTANCE}
     pull_policy: newer
+    cap_add:
+      - SYS_ADMIN
     security_opt:
       - seccomp=unconfined
       - apparmor=unconfined
