@@ -5,6 +5,10 @@ Environment Sandbox for running the Pi Agent Harness. You need some container ru
 For my setup, I am running this image with a rootless podman setup.
 This will ensure that the process does not have priviledged access on the host. 
 
+** Important **
+The podman compose template for the agent specifies security options and /dev/fuse to allow for podman-in-podman setups. If you are not running rootless podman or dont have a need to run podman-in-podman, make sure to remove that from the template, 
+** End Important **
+
 ## File Access
 The agent only has access to modify the volumes which are mounted by the user in the configuration. 
 
