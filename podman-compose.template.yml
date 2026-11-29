@@ -19,6 +19,12 @@ services:
     image: ghcr.io/vishal929/pi-sandbox:latest
     container_name: pi-agent
     pull_policy: newer
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - label=disable
+    devices:
+      - /dev/fuse
     volumes:
       - pi-volume:/home/node/.pi/agent/
 ${DYNAMIC_VOLUMES}
