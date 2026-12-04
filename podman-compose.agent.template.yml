@@ -31,3 +31,4 @@ networks:
 
 volumes:
   pi-volume-${INSTANCE}:
+    name: pi-volume-${INSTANCE}

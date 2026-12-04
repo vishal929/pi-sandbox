@@ -93,11 +93,14 @@ AGENT_VOLUME="pi-volume-${INSTANCE}"
 
 # Consider the instance present if any of its artifacts still exist. This makes
 # the command useful for cleaning up partially-started or partially-removed sessions.
+# Legacy volumes created before the `name:` pin use a project prefix, so check those too.
 FOUND=0
 [[ -d "$SESSIONS_DIR/$INSTANCE" ]] && FOUND=1
 [[ -f "$COMPOSE_FILE" ]] && FOUND=1
 podman container exists "$AGENT_CONTAINER" >/dev/null 2>&1 && FOUND=1
 podman volume inspect "$AGENT_VOLUME" >/dev/null 2>&1 && FOUND=1
+podman volume inspect "${PROJECT}_${AGENT_VOLUME}" >/dev/null 2>&1 && FOUND=1
+podman volume inspect "${PROJECT}-${AGENT_VOLUME}" >/dev/null 2>&1 && FOUND=1
 
 if [[ "$FOUND" -eq 0 ]]; then
   # A bad/unknown name is not an exceptional condition: report it and move on.
@@ -119,9 +122,12 @@ if podman container exists "$AGENT_CONTAINER" >/dev/null 2>&1; then
   podman rm -f "$AGENT_CONTAINER" >/dev/null 2>&1 || true
 fi
 
-if podman volume inspect "$AGENT_VOLUME" >/dev/null 2>&1; then
-  podman volume rm "$AGENT_VOLUME" >/dev/null 2>&1 || true
-fi
+# Pinned `name:` volume plus legacy project-prefixed variants from before the pin.
+for v in "$AGENT_VOLUME" "${PROJECT}_${AGENT_VOLUME}" "${PROJECT}-${AGENT_VOLUME}"; do
+  if podman volume inspect "$v" >/dev/null 2>&1; then
+    podman volume rm "$v" >/dev/null 2>&1 || true
+  fi
+done
 
 rm -f "$COMPOSE_FILE"
 rm -rf "$SESSIONS_DIR/$INSTANCE"

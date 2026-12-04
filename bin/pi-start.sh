@@ -36,6 +36,7 @@ done
 
 PERSISTENT=0
 INSTANCE=""
+MOUNTS_UPDATED=0
 
 if [[ -n "$NAME" ]]; then
   INSTANCE=$(sanitize "$NAME")
@@ -43,6 +44,7 @@ if [[ -n "$NAME" ]]; then
   PERSISTENT=1
   if [[ ${#DIRS[@]} -gt 0 ]]; then
     # create/update named session
+    MOUNTS_UPDATED=1
     mkdir -p "$SESSIONS_DIR/$INSTANCE"
     : > "$SESSIONS_DIR/$INSTANCE/mounts.txt"
     for path in "${DIRS[@]}"; do
@@ -71,6 +73,47 @@ fi
 COMPOSE_FILE="$ROOT_DIR/podman-compose.${INSTANCE}.generated.yml"
 PROJECT="pi-${INSTANCE}"
 AGENT_CONTAINER="pi-agent-${INSTANCE}"
+AGENT_VOLUME="pi-volume-${INSTANCE}"
+
+# Cleanup must be registered BEFORE any `up` so ephemeral sessions never leak
+# a container/volume when `up` fails or the script is interrupted.
+# On session end: ephemeral => full cleanup (down -v + rm container/volume + rm compose).
+# Named/persistent => stop only, keep container + volume + compose + mounts.txt for resume.
+cleanup() {
+  if [[ "$PERSISTENT" -eq 1 ]]; then
+    if [[ -f "$COMPOSE_FILE" ]]; then
+      podman compose -p "$PROJECT" -f "$COMPOSE_FILE" stop 2>/dev/null || true
+    fi
+    # Fallback when the generated compose file is missing.
+    podman stop "$AGENT_CONTAINER" 2>/dev/null || true
+    echo "Stopped ${AGENT_CONTAINER} (session '$INSTANCE' saved, restart with: pi-start --name \"$INSTANCE\")"
+  else
+    if [[ -f "$COMPOSE_FILE" ]]; then
+      podman compose -p "$PROJECT" -f "$COMPOSE_FILE" down -v 2>/dev/null || true
+    fi
+    # Belt-and-suspenders: `down -v` should have removed the volume, but if
+    # it failed (partial start, missing compose file, naming drift) make sure
+    # no trace of this ephemeral instance survives. Unnamed sessions must
+    # NEVER persist a volume.
+    podman rm -f "$AGENT_CONTAINER" 2>/dev/null || true
+    # Pinned `name:` volume plus legacy project-prefixed variants.
+    podman volume rm "$AGENT_VOLUME" 2>/dev/null || true
+    podman volume rm "${PROJECT}_${AGENT_VOLUME}" 2>/dev/null || true
+    podman volume rm "${PROJECT}-${AGENT_VOLUME}" 2>/dev/null || true
+    rm -f "$COMPOSE_FILE"
+    echo "cleaned up ${AGENT_CONTAINER}"
+  fi
+  ( flock -x 200
+    remaining=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -c '^pi-agent-' || true)
+    if [[ "$remaining" -eq 0 ]]; then
+      echo "Last agent exited, stopping shared pi-proxy..."
+      podman compose -p pi-proxy -f "$PROXY_FILE" down 2>/dev/null || true
+    else
+      echo "(${remaining} agent(s) still running, proxy left up)"
+    fi
+  ) 200>"$LOCKFILE"
+}
+trap cleanup EXIT INT TERM
 
 # Shared network for agents -> shared proxy DNS (http://pi-proxy:3128)
 podman network exists pi-shared-net || podman network create pi-shared-net
@@ -105,31 +148,36 @@ done
 export INSTANCE DYNAMIC_VOLUMES="${VOL_LINES}"
 awk '{gsub(/\$\{INSTANCE\}/, ENVIRON["INSTANCE"]); gsub(/\$\{DYNAMIC_VOLUMES\}/, ENVIRON["DYNAMIC_VOLUMES"]); print}' "$TEMPLATE" > "$COMPOSE_FILE"
 
-echo "Launching ${AGENT_CONTAINER}..."
-podman compose -p "$PROJECT" -f "$COMPOSE_FILE" up -d
-
-# On session end: ephemeral => full cleanup (down -v + rm compose).
-# Named/persistent => stop only, keep volume + compose + mounts.txt for restart.
-cleanup() {
-  if [[ "$PERSISTENT" -eq 1 ]]; then
-    podman compose -p "$PROJECT" -f "$COMPOSE_FILE" stop 2>/dev/null || true
-    echo "Stopped ${AGENT_CONTAINER} (session '$INSTANCE' saved, restart with: pi-start --name \"$INSTANCE\")"
+# Launch: named sessions reuse the SAME container + volume so every change
+# inside the container (installed packages, files outside bind mounts, shell
+# history, agent state in pi-volume-<name>) survives a stop/resume cycle.
+# `up` may recreate the container (e.g. pull_policy:newer fetching a new image
+# or a mounts change), which wipes the container overlay filesystem, so a
+# pure resume must `start` the existing container instead of `up`.
+if [[ "$PERSISTENT" -eq 1 ]] && podman container exists "$AGENT_CONTAINER" 2>/dev/null; then
+  if [[ "$MOUNTS_UPDATED" -eq 1 ]]; then
+    echo "Updating mounts for saved session '$INSTANCE'..."
+    echo "Note: changing mounts recreates the container. The state volume"
+    echo "(${AGENT_VOLUME}) is kept, but other container filesystem changes"
+    echo "(e.g. packages installed outside the volume) will be reset."
+    echo "Use 'pi-destroy --name \"$INSTANCE\"' for a full reset including the volume."
+    # down WITHOUT -v: remove the container to apply the new mounts but KEEP the volume.
+    podman compose -p "$PROJECT" -f "$COMPOSE_FILE" down 2>/dev/null || podman rm -f "$AGENT_CONTAINER" 2>/dev/null || true
+    echo "Launching ${AGENT_CONTAINER}..."
+    podman compose -p "$PROJECT" -f "$COMPOSE_FILE" up -d
   else
-    podman compose -p "$PROJECT" -f "$COMPOSE_FILE" down -v 2>/dev/null || true
-    rm -f "$COMPOSE_FILE"
-    echo "cleaned up ${AGENT_CONTAINER}"
-  fi
-  ( flock -x 200
-    remaining=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -c '^pi-agent-' || true)
-    if [[ "$remaining" -eq 0 ]]; then
-      echo "Last agent exited, stopping shared pi-proxy..."
-      podman compose -p pi-proxy -f "$PROXY_FILE" down 2>/dev/null || true
+    # Pure resume: keep the exact same container (overlay FS) and volume.
+    if [[ "$(podman inspect -f '{{.State.Running}}' "$AGENT_CONTAINER" 2>/dev/null || echo false)" == "true" ]]; then
+      echo "${AGENT_CONTAINER} is already running. Attaching..."
     else
-      echo "(${remaining} agent(s) still running, proxy left up)"
+      echo "Resuming saved session '$INSTANCE' (${AGENT_CONTAINER})..."
+      podman start "$AGENT_CONTAINER"
     fi
-  ) 200>"$LOCKFILE"
-}
-trap cleanup EXIT INT TERM
+  fi
+else
+  echo "Launching ${AGENT_CONTAINER}..."
+  podman compose -p "$PROJECT" -f "$COMPOSE_FILE" up -d
+fi
 
 echo "Container is running. Attaching to ${AGENT_CONTAINER}..."
 podman attach "$AGENT_CONTAINER"

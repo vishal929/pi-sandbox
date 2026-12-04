@@ -50,7 +50,7 @@ The install will also symlink the commands
     - this starts a new `pi-agent` instance and automatically attaches to it
     - each invocation gets a unique instance (`pi-agent-<id>`) with its own mounts and state volume, so you can run multiple instances at once
     - the shared `pi-proxy` starts automatically with the first agent and stops automatically when the last agent exits
-    - when the session ends, that agent instance is auto-cleaned (`down -v` + generated compose file removed); the proxy is kept only while other agents are still running
+    - when an unnamed (ephemeral) session ends, that agent instance is auto-cleaned (`down -v` + container/volume removal + generated compose file removed); a named (`--name`) session is only stopped so its container + volume are kept for resume; the proxy is kept only while other agents are still running
 - `pi-uninstall` -> `./bin/pi-uninstall.sh`
     - this stops all running `pi-agent` instances and the shared `pi-proxy`, removes per-instance/state volumes and the shared network, then removes symlinks and destroys the install location (this is the only thing that clears the saved allowlist)
 - `pi-add-domain` -> `./bin/pi-add-domain.sh`
@@ -95,9 +95,9 @@ pi-list                                   # list saved sessions with running/sto
 pi-destroy --name myproject               # destroy the named session (container, volume, saved mounts)
 ```
 
-* Named sessions persist on exit (`stop`, not `down -v`): the compose file, `sessions/<name>/mounts.txt`, and `pi-volume-<name>` are kept, so restarting with `pi-start --name "<name>"` restores mounts and agent state.
-* Without `--name` (`pi-start ./app1`) the instance is ephemeral: fully cleaned (`down -v`) on exit and never shown in `pi-list` after it stops.
-* Updating mounts: `pi-start --name myproject ./newdir` overwrites the saved mounts and regenerates the compose file.
+* Named sessions persist on exit (`stop`, not `down -v`): the container, the compose file, `sessions/<name>/mounts.txt`, and `pi-volume-<name>` are kept. Resuming with `pi-start --name "<name>"` (no dirs) restarts the SAME container (`podman start`), so everything you set up inside the container — installed packages, files, shell history — plus the state volume is restored.
+* Without `--name` (`pi-start ./app1`) the instance is ephemeral: fully cleaned (`down -v` + container/volume removal + generated compose file removal) on exit, never persists a volume, and never shown in `pi-list` after it stops.
+* Updating mounts: `pi-start --name myproject ./newdir` overwrites the saved mounts and regenerates the compose file. The container is recreated to apply the new mounts (`down` without `-v` + `up`): the state volume is kept, but other container filesystem changes (e.g. packages installed outside the volume) are reset.
 * Destroying a named session permanently removes its state volume and saved mounts. `pi-destroy` accepts either `--name <name>` or the name as a positional argument, and reports unknown/invalid names without failing.
 
 ## pi-add-domain Usage
